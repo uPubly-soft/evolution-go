@@ -1338,6 +1338,13 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			return
 		}
 
+		// Before the JID swap below: the key of an encrypted edit is derived from the sender as it came.
+		if opened, err := openEncryptedEdit(context.Background(), evt, mycli.WAClient); err != nil {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Could not open the encrypted edit %s of message %s: %v", mycli.userID, evt.Info.ID, evt.Message.GetSecretEncryptedMessage().GetTargetMessageKey().GetID(), err)
+		} else if opened {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Opened the encrypted edit %s", mycli.userID, evt.Info.ID)
+		}
+
 		// Trata o caso especial onde Sender é @lid e SenderAlt é @s.whatsapp.net
 		// Neste caso, devemos inverter: Sender e Chat devem ser @s.whatsapp.net, SenderAlt deve ser @lid
 		senderStr := evt.Info.Sender.String()
