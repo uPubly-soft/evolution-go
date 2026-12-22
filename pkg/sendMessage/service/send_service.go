@@ -2312,21 +2312,10 @@ func (s *sendService) SendList(data *ListStruct, instance *instance_model.Instan
 		},
 	}
 
-	// Build biz <list> node — required for mobile rendering of modern lists.
-	listBizNodes := []waBinary.Node{
-		{
-			Tag: "biz",
-			Content: []waBinary.Node{{
-				Tag: "list",
-				Attrs: waBinary.Attrs{
-					"v":    "2",
-					"type": "single_select",
-				},
-			}},
-		},
-	}
+	// whatsmeow adds the <biz><list/></biz> node by itself; a second one gets the message refused.
+	var listNodes []waBinary.Node
 	if !strings.Contains(data.Number, "@g.us") {
-		listBizNodes = append(listBizNodes, waBinary.Node{
+		listNodes = append(listNodes, waBinary.Node{
 			Tag:   "bot",
 			Attrs: waBinary.Attrs{"biz_bot": "1"},
 		})
@@ -2339,7 +2328,7 @@ func (s *sendService) SendList(data *ListStruct, instance *instance_model.Instan
 		MentionedJID:    data.MentionedJID,
 		FormatJid:       data.FormatJid,
 		Quoted:          data.Quoted,
-		AdditionalNodes: &listBizNodes,
+		AdditionalNodes: &listNodes,
 	})
 
 	if err != nil {
@@ -2782,7 +2771,11 @@ func (s *sendService) SendMessage(instance *instance_model.Instance, msg *waE2E.
 		sendExtra.AdditionalNodes = data.AdditionalNodes
 	}
 
-	response, err := sendMessageClient.SendMessage(context.Background(), recipient, msg, sendExtra)
+	wireMsg, err := hideReplyButtons(msg)
+	if err != nil {
+		return nil, err
+	}
+	response, err := sendMessageClient.SendMessage(context.Background(), recipient, wireMsg, sendExtra)
 	if err != nil {
 		s.loggerWrapper.GetLogger(instance.Id).LogError("[%s] Error sending message: %v", instance.Id, err)
 		return nil, err
