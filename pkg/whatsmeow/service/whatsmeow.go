@@ -70,6 +70,10 @@ type WhatsmeowService interface {
 	PasskeyCeremonyStore() *ceremony.Store
 	SubmitPasskeyResponse(instanceId string, resp *types.WebAuthnResponse) error
 	ConfirmPasskey(instanceId string) error
+
+	// Linking by code (pairing.go).
+	PairWithCode(ctx context.Context, instanceId string, phone string) (*PairingCode, error)
+	PendingPairingCode(instanceId string) (code string, asked bool)
 }
 
 type clientVersion struct {
@@ -140,6 +144,9 @@ type MyClient struct {
 	passkeyCeremony    *ceremony.Store
 	// Set by teardownQR before the kill: the pairing ended with no scan, so the kill must not restart the client.
 	qrTimedOut atomic.Bool
+	// Set when openPairingWindow replaces this client: the number is still being linked, so nobody is told it dropped.
+	renewing atomic.Bool
+	pairing  pairingState
 }
 
 // markQRTimedOut records that the QR pairing of this client ended with no scan.
@@ -368,6 +375,16 @@ func applyClientDefaults(client *whatsmeow.Client) {
 	// A message can arrive with no content (common in the first message of a new contact). When the sender does not resend
 	// it within a few seconds, ask the phone for its copy. whatsmeow stopped doing this by default on 2026-11-23.
 	client.AutomaticMessageRerequestFromPhone = true
+	// Sent messages are kept in the database, not only in memory: a customer's phone that asks for one again after a
+	// reconnection or a deploy still gets it, instead of showing "waiting for this message".
+	client.UseRetryMessageStore = true
+}
+
+// A socket can die without closing. whatsmeow only restarts it by itself with EnableAutoReconnect, which is off here.
+const deadSocketAfter = 2 * time.Minute
+
+func isSocketDead(evt *events.KeepAliveTimeout, now time.Time) bool {
+	return evt.ErrorCount >= 3 && now.Sub(evt.LastSuccess) > deadSocketAfter
 }
 
 func (w whatsmeowService) StartClient(cd *ClientData) {
@@ -667,6 +684,10 @@ func (w whatsmeowService) StartClient(cd *ClientData) {
 				w.loggerWrapper.GetLogger(cd.Instance.Id).LogError("[%s] Error updating instance: %s", cd.Instance.Id, err)
 			}
 
+			if mycli.renewing.Load() {
+				return
+			}
+
 			postMap := make(map[string]interface{})
 
 			postMap["event"] = "LoggedOut"
@@ -786,6 +807,7 @@ func processPresenceUpdates(mycli *MyClient) {
 // the rotation/self-timer are new. Runs in its own goroutine so it never blocks
 // the whatsmeow event dispatch.
 func (mycli *MyClient) handleQRCodes(codes []string) {
+	mycli.pairing.open(len(codes), time.Now())
 	go func() {
 		instanceID := mycli.userID
 		for i, code := range codes {
@@ -795,6 +817,10 @@ func (mycli *MyClient) handleQRCodes(codes []string) {
 			// so we must also consult the ceremony store, otherwise a ceremony
 			// that outlasts QR rotation would have its socket/client torn down.
 			if mycli.WAClient == nil || mycli.WAClient.Store.ID != nil {
+				return
+			}
+			// Replaced by a client with a new window: these codes are dead, and the kill channel is now the other's.
+			if mycli.renewing.Load() {
 				return
 			}
 			if mycli.passkeyCeremony != nil && mycli.passkeyCeremony.HasActiveByInstance(instanceID) {
@@ -861,17 +887,13 @@ func (mycli *MyClient) handleQRCodes(codes []string) {
 			}
 
 			// Rotation timing: first code lives ~60s, subsequent ~20s (whatsmeow native).
-			timeout := 20 * time.Second
-			if i == 0 {
-				timeout = 60 * time.Second
-			}
-			time.Sleep(timeout)
+			time.Sleep(qrLife(i))
 		}
 
 		// Ran out of codes without a PairSuccess. Treat as QR timeout (mirrors
 		// GetQRChannel's "timeout") — UNLESS a passkey ceremony is in flight, in
 		// which case the socket must stay alive for the ceremony to complete.
-		if mycli.WAClient != nil && mycli.WAClient.Store.ID == nil {
+		if mycli.WAClient != nil && mycli.WAClient.Store.ID == nil && !mycli.renewing.Load() {
 			if mycli.passkeyCeremony != nil && mycli.passkeyCeremony.HasActiveByInstance(instanceID) {
 				mycli.loggerWrapper.GetLogger(instanceID).LogInfo("[%s] QR codes exhausted but passkey ceremony active — keeping socket alive", instanceID)
 				return
@@ -980,6 +1002,24 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 		// New-device pairing emits QR codes here (we connect without GetQRChannel
 		// so the socket survives a passkey ceremony). Forward + rotate them.
 		mycli.handleQRCodes(evt.Codes)
+		return
+	case *events.PairCodeRefresh:
+		go mycli.refreshPairingCode(evt.ForceManualRefresh)
+		return
+	case *events.PairError:
+		mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Pairing failed: %v", mycli.userID, evt.Error)
+		mycli.pairing.dropCode()
+		return
+	case *events.StreamError:
+		// WhatsApp also ends the session of a number it does not let pair by code (whatsmeow issue 1360).
+		mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] WhatsApp closed the session with error %s", mycli.userID, evt.Code)
+		mycli.pairing.dropCode()
+		return
+	case *events.KeepAliveTimeout:
+		if isSocketDead(evt, time.Now()) {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] No answer from WhatsApp since %s, restarting the connection", mycli.userID, evt.LastSuccess.Format(time.RFC3339))
+			mycli.WAClient.ResetConnection() // emits Disconnected, which reconnects
+		}
 		return
 	case *events.AppStateSyncComplete:
 		if len(mycli.WAClient.Store.PushName) > 0 && evt.Name == appstate.WAPatchCriticalBlock {

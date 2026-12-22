@@ -87,6 +87,8 @@ type StatusStruct struct {
 	LoggedIn  bool
 	myJid     *types.JID
 	Name      string
+	// Only while the number is being linked by code: the code to show now, empty when a new one has to be asked for.
+	PairingCode *string `json:"PairingCode,omitempty"`
 }
 
 type QrcodeStruct struct {
@@ -107,7 +109,8 @@ type PairStruct struct {
 }
 
 type PairReturnStruct struct {
-	PairingCode string
+	PairingCode      string
+	ExpiresInSeconds int
 }
 
 type SetProxyStruct struct {
@@ -423,11 +426,17 @@ func (i instances) Status(instance *instance_model.Instance) (*StatusStruct, err
 		name = client.Store.PushName
 	}
 
+	var pairingCode *string
+	if code, asked := i.whatsmeowService.PendingPairingCode(instance.Id); asked {
+		pairingCode = &code
+	}
+
 	return &StatusStruct{
-		Connected: isConnected,
-		LoggedIn:  isLoggedIn,
-		myJid:     myJid,
-		Name:      name,
+		Connected:   isConnected,
+		LoggedIn:    isLoggedIn,
+		myJid:       myJid,
+		Name:        name,
+		PairingCode: pairingCode,
 	}, nil
 }
 
@@ -551,42 +560,12 @@ func buildPasskeyOpenURL(token string) string {
 }
 
 func (i instances) Pair(data *PairStruct, instance *instance_model.Instance) (*PairReturnStruct, error) {
-	logger := i.loggerWrapper.GetLogger(instance.Id)
-	whatsmeow_service.ClientMapsMu.RLock()
-	client := i.clientPointer[instance.Id]
-	whatsmeow_service.ClientMapsMu.RUnlock()
-
-	if client == nil || !client.IsConnected() {
-		if client != nil && client.IsLoggedIn() {
-			return nil, fmt.Errorf("instance is already authenticated")
-		}
-		logger.LogInfo("[%s] No active connection, starting instance for phone pairing", instance.Id)
-		if err := i.whatsmeowService.StartInstance(instance.Id); err != nil {
-			logger.LogError("[%s] Failed to start instance for pairing: %v", instance.Id, err)
-			return nil, fmt.Errorf("failed to start instance: %w", err)
-		}
-		// Wait for the WA websocket connection and initial QR generation to establish.
-		// PairPhone must be called after the QR event is received per whatsmeow docs.
-		time.Sleep(3 * time.Second)
-		whatsmeow_service.ClientMapsMu.RLock()
-		client = i.clientPointer[instance.Id]
-		whatsmeow_service.ClientMapsMu.RUnlock()
-		if client == nil {
-			return nil, fmt.Errorf("failed to initialize client for pairing")
-		}
-	}
-
-	if client.IsLoggedIn() {
-		return nil, fmt.Errorf("instance is already authenticated")
-	}
-
-	code, err := client.PairPhone(context.Background(), data.Phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+	pairing, err := i.whatsmeowService.PairWithCode(context.Background(), instance.Id, data.Phone)
 	if err != nil {
-		logger.LogError("[%s] PairPhone failed: %v", instance.Id, err)
-		return nil, fmt.Errorf("pairing failed: %w", err)
+		i.loggerWrapper.GetLogger(instance.Id).LogError("[%s] Pairing by code failed: %v", instance.Id, err)
+		return nil, err
 	}
-
-	return &PairReturnStruct{PairingCode: code}, nil
+	return &PairReturnStruct{PairingCode: pairing.Code, ExpiresInSeconds: int(pairing.ExpiresIn.Seconds())}, nil
 }
 
 func (i instances) GetAll() ([]*instance_model.Instance, error) {
