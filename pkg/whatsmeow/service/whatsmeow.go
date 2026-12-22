@@ -361,6 +361,15 @@ func (w *whatsmeowService) getStoreContainer() (*sqlstore.Container, error) {
 	return container, nil
 }
 
+// applyClientDefaults sets the whatsmeow options every number runs with.
+func applyClientDefaults(client *whatsmeow.Client) {
+	client.EnableAutoReconnect = false
+	client.AutoTrustIdentity = true
+	// A message can arrive with no content (common in the first message of a new contact). When the sender does not resend
+	// it within a few seconds, ask the phone for its copy. whatsmeow stopped doing this by default on 2026-11-23.
+	client.AutomaticMessageRerequestFromPhone = true
+}
+
 func (w whatsmeowService) StartClient(cd *ClientData) {
 
 	w.loggerWrapper.GetLogger(cd.Instance.Id).LogInfo("Starting websocket connection to Whatsapp for user '%s'", cd.Instance.Id)
@@ -515,8 +524,7 @@ func (w whatsmeowService) StartClient(cd *ClientData) {
 		}
 	}
 
-	client.EnableAutoReconnect = false
-	client.AutoTrustIdentity = true
+	applyClientDefaults(client)
 
 	mycli := &MyClient{
 		service:            &w,
