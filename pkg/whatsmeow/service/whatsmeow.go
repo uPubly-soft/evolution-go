@@ -1289,6 +1289,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 
 		postMap["data"] = dataMap
 	case *events.Message:
+		contentRequests.arrived(mycli.userID, evt.Info.ID)
 		doWebhook = true
 		postMap["event"] = "Message"
 		// Message received
@@ -1346,7 +1347,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 		}
 
 		// A message the phone sent again comes without the customer's phone number, which the swap below needs.
-		if filled, err := fillPhoneFromLID(context.Background(), evt, mycli.WAClient.Store.LIDs); err != nil {
+		if filled, err := fillPhoneFromLID(context.Background(), &evt.Info, mycli.WAClient.Store.LIDs); err != nil {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Could not look up the phone number of %s for message %s: %v", mycli.userID, evt.Info.Chat.String(), evt.Info.ID, err)
 		} else if filled {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Filled the phone number of message %s from %s", mycli.userID, evt.Info.ID, evt.Info.Chat.String())
@@ -2276,13 +2277,22 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 		}
 		mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Undecryptable message received all: %+v", mycli.userID, string(jsonEvt))
 
-		if evt.UnavailableType == "view_once" {
-			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Undecryptable message received view_once: %s", mycli.userID, evt.Info.ID)
-
+		// The receiver hears of every message a person sent, even with no content: the one that never comes would
+		// otherwise be lost without a trace. A "Message" event with no Message, as view-once ones always were.
+		if announcesLostContent(evt) {
+			if _, err := fillPhoneFromLID(context.Background(), &evt.Info, mycli.WAClient.Store.LIDs); err != nil {
+				mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Could not look up the phone number of %s for message %s: %v", mycli.userID, evt.Info.Chat.String(), evt.Info.ID, err)
+			}
 			doWebhook = true
 			postMap["event"] = "Message"
-
 			postMap["data"] = evt
+			if phoneHasContent(evt) {
+				mycli.keepAskingForContent(evt.Info)
+			}
+		}
+
+		if evt.UnavailableType == events.UnavailableTypeViewOnce {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Undecryptable message received view_once: %s", mycli.userID, evt.Info.ID)
 		} else if strings.HasPrefix(evt.Info.ID, "66") || strings.HasPrefix(evt.Info.ID, "67") {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] ID 66 or 67 found, reconnecting client", mycli.userID)
 			mycli.WAClient.Disconnect()
@@ -2291,7 +2301,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 				mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Error reconnecting client: %s", mycli.userID, err)
 			}
 		} else {
-			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] ID is not 66 or 67 or view_once, skipping", mycli.userID)
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Message %s has no content yet, announced: %v", mycli.userID, evt.Info.ID, doWebhook)
 		}
 	default:
 		mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] Unhandled event %T", mycli.userID, evt) // only the type: some events carry secrets (RotateADVSecret)

@@ -17,6 +17,7 @@ import (
 type webhookProducer struct {
 	url           string
 	loggerWrapper *logger_wrapper.LoggerManager
+	outbox        Outbox // nil: messages are only in memory
 
 	mu       sync.Mutex
 	inFlight int
@@ -84,25 +85,37 @@ func (p *webhookProducer) Produce(
 		return nil
 	}
 
+	// Only messages are kept on disk: a connection or receipt event is worth nothing hours later.
+	isMessage := splitQueue[len(splitQueue)-1] == "message"
 	// Counted before the goroutine starts, so a drain that begins right after Produce still waits for it.
 	if p.url != "" {
 		p.track(1)
-		go p.sendWebhookWithRetry(p.url, payload, 5, 30*time.Second, userID)
+		go p.sendWebhookWithRetry(p.url, payload, 5, 30*time.Second, userID, isMessage)
 	}
 	if webhookUrl != "" {
 		p.track(1)
-		go p.sendWebhookWithRetry(webhookUrl, payload, 5, 30*time.Second, userID)
+		go p.sendWebhookWithRetry(webhookUrl, payload, 5, 30*time.Second, userID, isMessage)
 	}
 
 	return nil
 }
 
-func (p *webhookProducer) sendWebhookWithRetry(url string, body []byte, maxRetries int, retryInterval time.Duration, userID string) {
+func (p *webhookProducer) sendWebhookWithRetry(url string, body []byte, maxRetries int, retryInterval time.Duration, userID string, keep bool) {
 	defer p.track(-1)
+	kept := ""
+	if keep && p.outbox != nil {
+		id, err := p.outbox.Save(url, body, userID, time.Now().Add(outboxFirstRound))
+		if err != nil {
+			p.loggerWrapper.GetLogger(userID).LogError("[%s] [OUTBOX] message only in memory: %v", userID, err)
+		} else {
+			kept = id
+		}
+	}
 	for i := 0; i < maxRetries; i++ {
 		err, responseBody, statusCode := p.sendWebhook(url, body, userID)
 		if err == nil {
 			p.loggerWrapper.GetLogger(userID).LogInfo("[%s] webhook sent successfully - url: %s, status: %d, response: %s", userID, url, statusCode, string(responseBody))
+			p.forget(kept, userID)
 			return
 		}
 		p.loggerWrapper.GetLogger(userID).LogWarn("[%s] webhook failed - url: %s, attempt: %d, error: %v", userID, url, i+1, err)
@@ -117,7 +130,12 @@ func (p *webhookProducer) sendWebhookWithRetry(url string, body []byte, maxRetri
 			time.Sleep(200 * time.Millisecond)
 		}
 	}
-	p.loggerWrapper.GetLogger(userID).LogError("[%s] webhook failed after maximum retries - url: %s", userID, url)
+	p.loggerWrapper.GetLogger(userID).LogError("[%s] webhook failed after maximum retries - url: %s, kept for later: %v", userID, url, kept != "")
+	if kept != "" {
+		if err := p.outbox.Postpone(kept, time.Now()); err != nil {
+			p.loggerWrapper.GetLogger(userID).LogError("[%s] [OUTBOX] could not hand the message over: %v", userID, err)
+		}
+	}
 }
 
 func (p *webhookProducer) sendWebhook(url string, body []byte, userID string) (error, []byte, int) {
@@ -128,7 +146,7 @@ func (p *webhookProducer) sendWebhook(url string, body []byte, userID string) (e
 
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: webhookTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err, nil, 0

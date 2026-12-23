@@ -46,7 +46,7 @@ func TestResentMessageGetsTheCustomersPhone(t *testing.T) {
 	if !evt.Info.SenderAlt.IsEmpty() {
 		t.Fatalf("whatsmeow now fills SenderAlt (%s): fillPhoneFromLID may no longer be needed", evt.Info.SenderAlt)
 	}
-	filled, err := fillPhoneFromLID(context.Background(), evt, customerPair)
+	filled, err := fillPhoneFromLID(context.Background(), &evt.Info, customerPair)
 	if err != nil || !filled {
 		t.Fatalf("filled=%v err=%v", filled, err)
 	}
@@ -57,7 +57,7 @@ func TestResentMessageGetsTheCustomersPhone(t *testing.T) {
 
 func TestResentMessageOfTheAccountGetsTheRecipientsPhone(t *testing.T) {
 	evt := resentByPhone(t, customerLID, true)
-	if filled, err := fillPhoneFromLID(context.Background(), evt, customerPair); err != nil || !filled {
+	if filled, err := fillPhoneFromLID(context.Background(), &evt.Info, customerPair); err != nil || !filled {
 		t.Fatalf("filled=%v err=%v", filled, err)
 	}
 	// SenderAlt is the account itself: the customer's phone there would make our message look like theirs.
@@ -88,7 +88,7 @@ func TestPhoneIsLeftAsItCame(t *testing.T) {
 		"store failure":       {resentByPhone(t, customerLID, false), knownPhones{err: failure}, types.EmptyJID, failure},
 	} {
 		t.Run(name, func(t *testing.T) {
-			filled, err := fillPhoneFromLID(context.Background(), c.evt, c.phones)
+			filled, err := fillPhoneFromLID(context.Background(), &c.evt.Info, c.phones)
 			if filled || !errors.Is(err, c.err) || c.evt.Info.SenderAlt != c.want {
 				t.Fatalf("filled=%v err=%v alt=%s", filled, err, c.evt.Info.SenderAlt)
 			}

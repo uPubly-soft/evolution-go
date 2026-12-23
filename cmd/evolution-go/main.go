@@ -131,6 +131,11 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 	}
 
 	webhookProducer := webhook_producer.NewWebhookProducer(config.WebhookUrl, loggerWrapper)
+	outboxCtx, stopOutbox := context.WithCancel(context.Background())
+	if p, ok := webhookProducer.(webhook_producer.OutboxRunner); ok {
+		p.UseOutbox(webhook_producer.NewOutbox(db))
+		go p.RunOutbox(outboxCtx)
+	}
 	websocketProducer := websocket_producer.NewWebsocketProducer(loggerWrapper)
 
 	// Cria filas globais se o RabbitMQ global estiver habilitado
@@ -263,6 +268,7 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 	// next for the next process, then wait for the webhooks already on their way (WhatsApp got the ack for those
 	// messages; the request is the only copy). The compose stop_grace_period must cover 10s + the drain timeout.
 	releaseWhatsApp := func() {
+		stopOutbox()
 		logger.LogInfo("[SHUTDOWN] Disconnected %d WhatsApp clients", whatsmeowService.DisconnectAll())
 		if drainer, ok := webhookProducer.(webhook_producer.Drainer); ok && drainer.Drain(webhookDrainTimeout()) {
 			logger.LogInfo("[SHUTDOWN] Webhook deliveries drained")
@@ -273,7 +279,7 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 }
 
 func migrate(db *gorm.DB) {
-	err := db.AutoMigrate(&instance_model.Instance{}, &message_model.Message{}, &label_model.Label{})
+	err := db.AutoMigrate(&instance_model.Instance{}, &message_model.Message{}, &label_model.Label{}, &webhook_producer.OutboxEntry{})
 
 	if err != nil {
 		log.Fatal(err)
