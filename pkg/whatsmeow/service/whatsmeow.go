@@ -1345,6 +1345,15 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Opened the encrypted edit %s", mycli.userID, evt.Info.ID)
 		}
 
+		// A message the phone sent again comes without the customer's phone number, which the swap below needs.
+		if filled, err := fillPhoneFromLID(context.Background(), evt, mycli.WAClient.Store.LIDs); err != nil {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Could not look up the phone number of %s for message %s: %v", mycli.userID, evt.Info.Chat.String(), evt.Info.ID, err)
+		} else if filled {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogInfo("[%s] Filled the phone number of message %s from %s", mycli.userID, evt.Info.ID, evt.Info.Chat.String())
+		} else if evt.Info.Chat.Server == types.HiddenUserServer && evt.Info.SenderAlt.IsEmpty() && evt.Info.RecipientAlt.IsEmpty() {
+			mycli.loggerWrapper.GetLogger(mycli.userID).LogWarn("[%s] No phone number known for %s, message %s goes out with the @lid only", mycli.userID, evt.Info.Chat.String(), evt.Info.ID)
+		}
+
 		// Trata o caso especial onde Sender é @lid e SenderAlt é @s.whatsapp.net
 		// Neste caso, devemos inverter: Sender e Chat devem ser @s.whatsapp.net, SenderAlt deve ser @lid
 		senderStr := evt.Info.Sender.String()
