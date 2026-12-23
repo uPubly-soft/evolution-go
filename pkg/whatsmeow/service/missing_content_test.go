@@ -30,6 +30,8 @@ func TestWhichMessagesWithoutContentAreAnnounced(t *testing.T) {
 		"customer by phone": {undecryptable(customerPhone, "", ""), true, true},
 		"view once":         {undecryptable(customerLID, events.UnavailableTypeViewOnce, ""), true, false},
 		"dropped by sender": {undecryptable(customerLID, events.UnavailableTypeSenderDrop, ""), true, false},
+		"hosted business":   {undecryptable(customerLID, "hosted_unavailable_fanout", ""), true, false},
+		"unknown kind":      {undecryptable(customerLID, "something_new", ""), true, true},
 		"nothing to show":   {undecryptable(customerLID, "", events.DecryptFailHide), false, true},
 		"group":             {undecryptable(group, "", ""), false, true},
 		"status":            {undecryptable(types.StatusBroadcastJID, "", ""), false, true},

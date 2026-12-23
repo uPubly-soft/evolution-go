@@ -9,9 +9,9 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 )
 
-// contentRetryDelays is when the phone is asked again for a message that came with no content. whatsmeow asks once, on
-// arrival; a phone that is off or offline then may answer later.
-var contentRetryDelays = []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, 2 * time.Hour}
+// contentRetryDelays is when the phone is asked again for a message that came with no content. whatsmeow asks once, within
+// 5 s, and an awake phone answers in about a second; ours are the urgent ones, the first before the receiver tells people.
+var contentRetryDelays = []time.Duration{10 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, 2 * time.Hour}
 
 // isDirectChat tells a chat with one person from groups, status, channels and bots.
 func isDirectChat(info types.MessageInfo) bool {
@@ -24,9 +24,21 @@ func announcesLostContent(evt *events.UndecryptableMessage) bool {
 	return isDirectChat(evt.Info) && evt.DecryptFailMode != events.DecryptFailHide
 }
 
-// phoneHasContent: the phone refuses to hand over a view-once message, and a dropped one was never sent.
+// neverHandedOver are the kinds of message WhatsApp keeps from linked devices and the phone does not resend; WhatsApp Web
+// does not ask for them either. The list is the one Baileys keeps.
+var neverHandedOver = map[events.UnavailableType]bool{
+	events.UnavailableTypeViewOnce:   true,
+	events.UnavailableTypeSenderDrop: true,
+	"view_once_unavailable_fanout":   true,
+	"acp_unavailable_fanout":         true,
+	"bot_unavailable_fanout":         true,
+	"hosted":                         true,
+	"hosted_unavailable_fanout":      true,
+}
+
+// phoneHasContent says whether asking the phone for the message can work.
 func phoneHasContent(evt *events.UndecryptableMessage) bool {
-	return evt.UnavailableType != events.UnavailableTypeViewOnce && evt.UnavailableType != events.UnavailableTypeSenderDrop
+	return !neverHandedOver[evt.UnavailableType]
 }
 
 // contentWaits holds the messages still waiting for their content, by number and message id.
@@ -96,7 +108,7 @@ func (mycli *MyClient) keepAskingForContent(info types.MessageInfo) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			if _, err := client.SendPeerMessage(ctx, client.BuildUnavailableMessageRequest(info.Chat, info.Sender, info.ID)); err != nil {
+			if err := requestContentUrgently(ctx, client, info); err != nil {
 				log.LogWarn("[%s] Could not ask the phone again for message %s (attempt %d): %v", mycli.userID, info.ID, attempt, err)
 				return
 			}
