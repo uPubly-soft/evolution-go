@@ -980,6 +980,15 @@ func (s *sendService) sendMediaFileWithRetry(data *MediaStruct, fileData []byte,
 			}
 			uploadType = whatsmeow.MediaImage
 		case "video":
+			if convertibleVideo[mimeType] {
+				started := time.Now()
+				converted, err := convertVideoToMP4(context.Background(), fileData)
+				if err != nil {
+					return nil, err
+				}
+				s.loggerWrapper.GetLogger(instance.Id).LogInfo("[%s] Video converted from %s to MP4 in %s (%d to %d bytes)", instance.Id, mimeType, time.Since(started).Round(time.Millisecond), len(fileData), len(converted))
+				fileData, mimeType = converted, "video/mp4"
+			}
 			if mimeType != "video/mp4" {
 				errMsg := fmt.Sprintf("Invalid file format: '%s'. Only 'video/mp4' is accepted", mimeType)
 				return nil, errors.New(errMsg)
